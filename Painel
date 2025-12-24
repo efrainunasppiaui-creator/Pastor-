@@ -1,0 +1,1091 @@
+
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  LayoutDashboard, 
+  Church as ChurchIcon, 
+  BookOpen, 
+  Users, 
+  Sparkles, 
+  Plus, 
+  Search,
+  AlertCircle,
+  Calendar,
+  ChevronRight,
+  Clock,
+  Save,
+  Trash2,
+  MapPin,
+  CalendarDays,
+  Menu,
+  X,
+  LogIn,
+  LogOut,
+  UserCircle
+} from 'lucide-react';
+import { db } from './db';
+import { Church, Sermon, Visit, ItineraryItem, ViewState, User } from './types';
+import { getPastoralInsights } from './geminiService';
+
+const App: React.FC = () => {
+  // Auth State
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    const saved = localStorage.getItem('painel_pastoral_session');
+    return saved ? JSON.parse(saved) : null;
+  });
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+
+  // App State
+  const [view, setView] = useState<ViewState>('dashboard');
+  const [data, setData] = useState(db.load());
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalType, setModalType] = useState<'church' | 'sermon' | 'visit' | 'itinerary'>('church');
+  const [aiInsights, setAiInsights] = useState<string | null>(null);
+  const [loadingAi, setLoadingAi] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // Persistence
+  useEffect(() => {
+    db.save(data);
+  }, [data]);
+
+  useEffect(() => {
+    if (currentUser) {
+      localStorage.setItem('painel_pastoral_session', JSON.stringify(currentUser));
+    } else {
+      localStorage.removeItem('painel_pastoral_session');
+    }
+  }, [currentUser]);
+
+  // Data filtering by logged-in user
+  const userChurches = useMemo(() => data.churches.filter(c => c.userId === currentUser?.id), [data.churches, currentUser]);
+  const userSermons = useMemo(() => data.sermons.filter(s => s.userId === currentUser?.id), [data.sermons, currentUser]);
+  const userVisits = useMemo(() => data.visits.filter(v => v.userId === currentUser?.id), [data.visits, currentUser]);
+  const userItinerary = useMemo(() => data.itinerary.filter(i => i.userId === currentUser?.id), [data.itinerary, currentUser]);
+
+  const stats = useMemo(() => {
+    const now = new Date().toISOString().split('T')[0];
+    const upcomingActivities = userItinerary.filter(i => i.date >= now).length;
+    return {
+      totalChurches: userChurches.length,
+      totalSermons: userSermons.length,
+      totalVisits: userVisits.length,
+      upcomingActivities
+    };
+  }, [userChurches, userSermons, userVisits, userItinerary]);
+
+  // Auth Handlers
+  const handleAuth = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const formData = new FormData(e.currentTarget);
+    const email = formData.get('email') as string;
+    const password = formData.get('password') as string;
+    const name = formData.get('name') as string;
+
+    if (authMode === 'signup') {
+      const newUser: User = { id: crypto.randomUUID(), email, password, name };
+      if (db.register(newUser)) {
+        setCurrentUser(newUser);
+        setData(db.load());
+      } else {
+        alert("Email já cadastrado.");
+      }
+    } else {
+      const user = db.login(email, password);
+      if (user) {
+        setCurrentUser(user);
+        setData(db.load());
+      } else {
+        alert("Credenciais inválidas.");
+      }
+    }
+  };
+
+  const handleLogout = () => {
+    if (confirm("Deseja sair do Painel Pastoral?")) {
+      setCurrentUser(null);
+      setView('dashboard');
+    }
+  };
+
+  // CRUD Handlers
+  const handleAddChurch = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const formData = new FormData(e.currentTarget);
+    const newChurch: Church = {
+      id: crypto.randomUUID(),
+      userId: currentUser.id,
+      name: formData.get('name') as string,
+      location: formData.get('location') as string,
+      notes: formData.get('notes') as string,
+      createdAt: Date.now(),
+    };
+    setData(prev => ({ ...prev, churches: [...prev.churches, newChurch] }));
+    setIsModalOpen(false);
+  };
+
+  const handleAddSermon = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const formData = new FormData(e.currentTarget);
+    const churchId = formData.get('churchId') as string;
+    const title = formData.get('title') as string;
+
+    const alreadyPreached = userSermons.some(s => s.churchId === churchId && s.title.toLowerCase() === title.toLowerCase());
+    if (alreadyPreached) {
+      if (!confirm("Aviso: Este sermão já foi pregado nesta igreja por você. Deseja prosseguir?")) return;
+    }
+
+    const newSermon: Sermon = {
+      id: crypto.randomUUID(),
+      userId: currentUser.id,
+      churchId,
+      title,
+      scripture: formData.get('scripture') as string,
+      theme: formData.get('theme') as string,
+      date: formData.get('date') as string,
+      serviceType: formData.get('serviceType') as string,
+      pastoralNotes: formData.get('pastoralNotes') as string,
+    };
+    setData(prev => ({ ...prev, sermons: [...prev.sermons, newSermon] }));
+    setIsModalOpen(false);
+  };
+
+  const handleAddVisit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const formData = new FormData(e.currentTarget);
+    const newVisit: Visit = {
+      id: crypto.randomUUID(),
+      userId: currentUser.id,
+      churchId: formData.get('churchId') as string,
+      date: formData.get('date') as string,
+      type: formData.get('type') as string,
+      notes: formData.get('notes') as string,
+      followUpDate: formData.get('followUpDate') as string || undefined,
+    };
+    setData(prev => ({ ...prev, visits: [...prev.visits, newVisit] }));
+    setIsModalOpen(false);
+  };
+
+  const handleAddItinerary = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const formData = new FormData(e.currentTarget);
+    const date = formData.get('date') as string;
+    const time = formData.get('time') as string;
+
+    const hasConflict = userItinerary.some(item => item.date === date && item.time === time);
+    if (hasConflict) {
+      if (!confirm("Atenção: Você já tem uma atividade marcada para este horário. Deseja criar o conflito?")) return;
+    }
+
+    const newItem: ItineraryItem = {
+      id: crypto.randomUUID(),
+      userId: currentUser.id,
+      date,
+      time,
+      churchId: formData.get('churchId') as string,
+      activityType: formData.get('activityType') as string,
+      sermonId: formData.get('sermonId') as string || undefined,
+      notes: formData.get('notes') as string,
+    };
+    setData(prev => ({ ...prev, itinerary: [...prev.itinerary, newItem] }));
+    setIsModalOpen(false);
+  };
+
+  const generateInsights = async () => {
+    setLoadingAi(true);
+    setView('insights');
+    const result = await getPastoralInsights(userChurches, userSermons, userVisits, userItinerary);
+    setAiInsights(result);
+    setLoadingAi(false);
+  };
+
+  const deleteItem = (type: keyof typeof data, id: string) => {
+    if (confirm("Tem certeza que deseja excluir este registro?")) {
+      setData(prev => ({
+        ...prev,
+        [type]: (prev[type] as any[]).filter(item => item.id !== id)
+      }));
+    }
+  };
+
+  // Auth View
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-sans">
+        <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200">
+          <div className="bg-indigo-600 p-10 text-white text-center">
+            <div className="bg-white/20 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-6">
+              <LayoutDashboard size={32} />
+            </div>
+            <h1 className="text-3xl font-bold serif mb-2">Painel Pastoral</h1>
+            <p className="text-indigo-100 opacity-80">Gestão ministerial privada e inteligente.</p>
+          </div>
+          <form className="p-8 space-y-4" onSubmit={handleAuth}>
+            {authMode === 'signup' && (
+              <FormField label="Nome Completo" name="name" required placeholder="Pr. Nome Exemplo" />
+            )}
+            <FormField label="Email Ministerial" name="email" type="email" required placeholder="pastor@exemplo.com" />
+            <FormField label="Senha" name="password" type="password" required placeholder="••••••••" />
+            
+            <button className="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold text-lg shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all active:scale-95 mt-4">
+              {authMode === 'login' ? 'Entrar no Painel' : 'Criar minha Conta'}
+            </button>
+            
+            <div className="text-center pt-4">
+              <button 
+                type="button" 
+                onClick={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')}
+                className="text-indigo-600 font-bold hover:underline"
+              >
+                {authMode === 'login' ? 'Não tem conta? Cadastre-se' : 'Já tem conta? Faça login'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // Main App Components
+  const SidebarItem = ({ id, icon: Icon, label }: { id: ViewState, icon: any, label: string }) => (
+    <button
+      onClick={() => { setView(id); setSidebarOpen(false); }}
+      className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all duration-200 ${
+        view === id 
+          ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100 scale-[1.02]' 
+          : 'text-slate-500 hover:bg-slate-100 hover:text-indigo-600'
+      }`}
+    >
+      <Icon size={20} />
+      <span className="font-semibold">{label}</span>
+    </button>
+  );
+
+  return (
+    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans">
+      {/* Mobile Sidebar Overlay */}
+      {sidebarOpen && (
+        <div className="fixed inset-0 bg-slate-900/40 z-40 md:hidden" onClick={() => setSidebarOpen(false)} />
+      )}
+
+      {/* Sidebar */}
+      <aside className={`
+        fixed inset-y-0 left-0 w-72 bg-white border-r border-slate-200 p-6 flex flex-col z-50 transition-transform duration-300 md:relative md:translate-x-0
+        ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
+      `}>
+        <div className="flex items-center justify-between mb-10 px-2">
+          <div className="flex items-center space-x-3">
+            <div className="bg-indigo-600 p-2.5 rounded-xl text-white shadow-inner">
+              <LayoutDashboard size={24} strokeWidth={2.5} />
+            </div>
+            <h1 className="text-xl font-bold text-slate-800 tracking-tight serif">Painel Pastoral</h1>
+          </div>
+          <button className="md:hidden text-slate-400" onClick={() => setSidebarOpen(false)}><X /></button>
+        </div>
+
+        <nav className="flex-1 space-y-2">
+          <SidebarItem id="dashboard" icon={LayoutDashboard} label="Visão Geral" />
+          <SidebarItem id="itinerary" icon={CalendarDays} label="Itinerário" />
+          <SidebarItem id="churches" icon={ChurchIcon} label="Igrejas" />
+          <SidebarItem id="sermons" icon={BookOpen} label="Sermões" />
+          <SidebarItem id="visits" icon={Users} label="Cuidado Pastoral" />
+          <SidebarItem id="insights" icon={Sparkles} label="Mentoria IA" />
+        </nav>
+
+        <div className="mt-auto pt-6 border-t border-slate-100 space-y-4">
+          <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 flex items-center space-x-3">
+            <div className="bg-indigo-100 text-indigo-600 p-2 rounded-lg">
+              <UserCircle size={20} />
+            </div>
+            <div className="overflow-hidden">
+              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest truncate">{currentUser.name}</p>
+              <p className="text-xs text-slate-500 truncate">{currentUser.email}</p>
+            </div>
+          </div>
+          <button onClick={handleLogout} className="w-full flex items-center justify-center space-x-2 px-4 py-2 text-sm font-bold text-red-500 hover:bg-red-50 rounded-lg transition-colors">
+            <LogOut size={16} />
+            <span>Encerrar Sessão</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-y-auto relative">
+        <header className="sticky top-0 bg-slate-50/80 backdrop-blur-md z-30 px-6 py-6 md:px-10 flex flex-col md:flex-row md:items-center justify-between space-y-4 md:space-y-0 border-b border-slate-200/50">
+          <div className="flex items-center space-x-4">
+            <button className="md:hidden text-slate-600 p-2 hover:bg-slate-200 rounded-lg" onClick={() => setSidebarOpen(true)}>
+              <Menu size={24} />
+            </button>
+            <div>
+              <h2 className="text-3xl font-extrabold text-slate-900 serif capitalize">
+                {view === 'dashboard' && 'Meu Painel'}
+                {view === 'itinerary' && 'Agenda Ministerial'}
+                {view === 'churches' && 'Comunidades'}
+                {view === 'sermons' && 'Arquivo de Mensagens'}
+                {view === 'visits' && 'Visitas e Aconselhamento'}
+                {view === 'insights' && 'Mentoria Espiritual'}
+              </h2>
+            </div>
+          </div>
+
+          <div className="flex items-center space-x-3 overflow-x-auto pb-2 md:pb-0 scrollbar-hide">
+            <ActionButton icon={CalendarDays} label="Agenda" onClick={() => { setModalType('itinerary'); setIsModalOpen(true); }} primary />
+            <ActionButton icon={ChurchIcon} label="Igreja" onClick={() => { setModalType('church'); setIsModalOpen(true); }} />
+            <ActionButton icon={BookOpen} label="Sermão" onClick={() => { setModalType('sermon'); setIsModalOpen(true); }} />
+            <ActionButton icon={Users} label="Visita" onClick={() => { setModalType('visit'); setIsModalOpen(true); }} />
+          </div>
+        </header>
+
+        <div className="p-6 md:p-10 max-w-7xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+          {view === 'dashboard' && (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                <StatCard label="Igrejas" value={stats.totalChurches} icon={ChurchIcon} color="text-blue-600 bg-blue-100" />
+                <StatCard label="Próximas Atividades" value={stats.upcomingActivities} icon={CalendarDays} color="text-amber-600 bg-amber-100" />
+                <StatCard label="Sermões" value={stats.totalSermons} icon={BookOpen} color="text-indigo-600 bg-indigo-100" />
+                <StatCard label="Visitas" value={stats.totalVisits} icon={Users} color="text-teal-600 bg-teal-100" />
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                <div className="lg:col-span-2 space-y-6">
+                  <SectionTitle title="Agenda Ministerial Próxima" actionLabel="Ver tudo" onAction={() => setView('itinerary')} />
+                  <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                    {userItinerary.length === 0 ? (
+                      <div className="p-12 text-center text-slate-400">Sem atividades agendadas no momento.</div>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {userItinerary.sort((a,b) => b.date.localeCompare(a.date)).slice(0, 5).map(item => (
+                          <div key={item.id} className="p-5 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                            <div className="flex items-center space-x-4">
+                              <div className="text-center bg-slate-100 p-2 rounded-xl min-w-[60px]">
+                                <p className="text-xs font-bold text-slate-500 uppercase">{new Date(item.date).toLocaleDateString('pt-BR', { weekday: 'short' })}</p>
+                                <p className="text-lg font-black text-slate-800">{new Date(item.date).getDate()}</p>
+                              </div>
+                              <div>
+                                <h4 className="font-bold text-slate-800">{item.activityType}</h4>
+                                <p className="text-sm text-slate-500 flex items-center space-x-1">
+                                  <MapPin size={14} /> 
+                                  <span>{userChurches.find(c => c.id === item.churchId)?.name}</span>
+                                  <span className="mx-1">•</span>
+                                  <Clock size={14} />
+                                  <span>{item.time}</span>
+                                </p>
+                              </div>
+                            </div>
+                            <ChevronRight className="text-slate-300" size={20} />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-6">
+                  <SectionTitle title="Status do Rebanho" />
+                  <div className="bg-gradient-to-br from-indigo-600 to-indigo-800 rounded-2xl p-6 text-white shadow-xl relative overflow-hidden">
+                    <Sparkles className="absolute -top-4 -right-4 text-white/10" size={120} />
+                    <h3 className="text-xl font-bold mb-3 flex items-center space-x-2">
+                      <Sparkles size={20} />
+                      <span>Sugestão de Mentoria</span>
+                    </h3>
+                    <p className="text-indigo-100 text-sm leading-relaxed mb-6">
+                      Olá {currentUser.name.split(' ')[0]}, o equilíbrio ministerial é vital. Deixe a IA analisar seus padrões de cuidado pastoral e sugira melhorias.
+                    </p>
+                    <button 
+                      onClick={generateInsights}
+                      className="w-full bg-white text-indigo-700 font-bold py-3 rounded-xl shadow-lg hover:bg-indigo-50 transition-all active:scale-95"
+                    >
+                      Gerar Análise IA
+                    </button>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-6">
+                    <h4 className="font-bold text-slate-800 mb-4 flex items-center space-x-2">
+                      <AlertCircle size={18} className="text-amber-500" />
+                      <span>Atenção Pastoral</span>
+                    </h4>
+                    <div className="space-y-3">
+                      {userChurches.slice(0, 3).map(c => {
+                        const churchVisits = userVisits.filter(v => v.churchId === c.id).sort((a,b) => b.date.localeCompare(a.date));
+                        const lastVisitDate = churchVisits[0]?.date;
+                        const days = lastVisitDate ? (Date.now() - new Date(lastVisitDate).getTime()) / (1000 * 60 * 60 * 24) : Infinity;
+                        
+                        if (days > 30) {
+                          return (
+                            <div key={c.id} className="text-sm p-3 bg-amber-50 text-amber-800 rounded-lg border border-amber-100">
+                              <strong>{c.name}</strong> não recebe visita há {lastVisitDate ? Math.floor(days) + ' dias' : 'muito tempo'}.
+                            </div>
+                          );
+                        }
+                        return null;
+                      })}
+                      {userChurches.length === 0 && <p className="text-sm text-slate-400 italic">Cadastre igrejas para receber alertas.</p>}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {view === 'itinerary' && (
+            <div className="space-y-6">
+              <div className="flex justify-between items-center">
+                <p className="text-slate-500">Gerencie sua jornada e compromissos ministeriais de forma isolada e segura.</p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {userItinerary.length === 0 ? <EmptyState icon={CalendarDays} message="Seu itinerário está vazio." /> : 
+                  userItinerary.sort((a,b) => b.date.localeCompare(a.date)).map(item => (
+                    <div key={item.id} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm hover:shadow-md transition-shadow relative">
+                      <div className="flex justify-between items-start mb-4">
+                        <div className="bg-indigo-50 text-indigo-600 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider">
+                          {item.activityType}
+                        </div>
+                        <button onClick={() => deleteItem('itinerary', item.id)} className="text-slate-300 hover:text-red-500"><Trash2 size={16} /></button>
+                      </div>
+                      <h3 className="text-xl font-bold text-slate-800 mb-1">{userChurches.find(c => c.id === item.churchId)?.name}</h3>
+                      <div className="space-y-2 mb-4">
+                        <p className="text-sm text-slate-500 flex items-center space-x-2">
+                          <Calendar size={14} /> <span>{new Date(item.date).toLocaleDateString('pt-BR')}</span>
+                        </p>
+                        <p className="text-sm text-slate-500 flex items-center space-x-2">
+                          <Clock size={14} /> <span>{item.time}</span>
+                        </p>
+                      </div>
+                      {item.notes && <p className="text-sm text-slate-600 italic bg-slate-50 p-3 rounded-xl">"{item.notes}"</p>}
+                    </div>
+                  ))
+                }
+              </div>
+            </div>
+          )}
+
+          {view === 'churches' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {userChurches.length === 0 ? <EmptyState icon={ChurchIcon} message="Você ainda não cadastrou nenhuma igreja." /> : 
+                userChurches.map(church => (
+                  <div key={church.id} className="bg-white rounded-2xl border border-slate-200 p-6 hover:border-indigo-200 transition-all group">
+                    <div className="flex justify-between mb-4">
+                      <div className="bg-slate-100 p-3 rounded-2xl text-slate-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                        <ChurchIcon size={24} />
+                      </div>
+                      <button onClick={() => deleteItem('churches', church.id)} className="text-slate-300 hover:text-red-500"><Trash2 size={18} /></button>
+                    </div>
+                    <h3 className="text-2xl font-bold text-slate-900 mb-1 serif">{church.name}</h3>
+                    <p className="text-slate-500 text-sm mb-4 flex items-center space-x-1">
+                      <MapPin size={14} /> <span>{church.location}</span>
+                    </p>
+                    <div className="bg-slate-50 p-4 rounded-xl space-y-2">
+                      <div className="flex justify-between text-xs font-bold text-slate-400 uppercase tracking-widest">
+                        <span>Última Visita</span>
+                        <span className="text-slate-700">
+                          {userVisits.filter(v => v.churchId === church.id).sort((a,b) => b.date.localeCompare(a.date))[0]?.date 
+                            ? new Date(userVisits.filter(v => v.churchId === church.id).sort((a,b) => b.date.localeCompare(a.date))[0].date).toLocaleDateString('pt-BR')
+                            : 'Nenhuma'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-xs font-bold text-slate-400 uppercase tracking-widest">
+                        <span>Sermões Pregados</span>
+                        <span className="text-slate-700">{userSermons.filter(s => s.churchId === church.id).length}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              }
+            </div>
+          )}
+
+          {view === 'sermons' && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+              <div className="p-6 bg-slate-50/50 flex items-center space-x-4 border-b border-slate-100">
+                <Search className="text-slate-400" size={20} />
+                <input 
+                  type="text" 
+                  placeholder="Pesquisar mensagens próprias..."
+                  className="bg-transparent border-none outline-none flex-1 text-slate-800 font-medium"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50 text-slate-400 text-xs font-bold uppercase tracking-widest">
+                    <tr>
+                      <th className="px-8 py-4">Título / Referência</th>
+                      <th className="px-8 py-4">Igreja</th>
+                      <th className="px-8 py-4">Data</th>
+                      <th className="px-8 py-4">Tema</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {userSermons.filter(s => s.title.toLowerCase().includes(searchQuery.toLowerCase()) || s.scripture.toLowerCase().includes(searchQuery.toLowerCase()) || s.theme.toLowerCase().includes(searchQuery.toLowerCase())).reverse().map(s => (
+                      <tr key={s.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="px-8 py-5">
+                          <p className="font-bold text-slate-900">{s.title}</p>
+                          <p className="text-sm text-slate-500 italic">{s.scripture}</p>
+                        </td>
+                        <td className="px-8 py-5 text-slate-600 font-medium">{userChurches.find(c => c.id === s.churchId)?.name}</td>
+                        <td className="px-8 py-5 text-slate-500">{new Date(s.date).toLocaleDateString('pt-BR')}</td>
+                        <td className="px-8 py-5">
+                          <span className="bg-indigo-50 text-indigo-700 px-3 py-1 rounded-full text-xs font-bold uppercase">{s.theme}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {view === 'visits' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              {userVisits.length === 0 ? <EmptyState icon={Users} message="Você não possui registros de cuidado pastoral." /> : 
+                userVisits.sort((a,b) => b.date.localeCompare(a.date)).map(v => (
+                  <div key={v.id} className="bg-white rounded-2xl border border-slate-200 p-8 shadow-sm relative group">
+                    <button onClick={() => deleteItem('visits', v.id)} className="absolute top-4 right-4 text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"><Trash2 size={16} /></button>
+                    <div className="flex items-start space-x-6">
+                      <div className="bg-teal-50 text-teal-600 p-4 rounded-2xl">
+                        <Users size={28} />
+                      </div>
+                      <div className="flex-1 space-y-2">
+                        <div className="flex justify-between">
+                          <h4 className="text-xl font-bold text-slate-900 serif">{userChurches.find(c => c.id === v.churchId)?.name}</h4>
+                          <span className="text-sm text-slate-400 font-semibold">{new Date(v.date).toLocaleDateString('pt-BR')}</span>
+                        </div>
+                        <p className="text-teal-700 text-sm font-bold uppercase tracking-wider">{v.type}</p>
+                        <p className="text-slate-600 leading-relaxed bg-slate-50 p-4 rounded-xl border border-slate-100 italic">"{v.notes}"</p>
+                        {v.followUpDate && (
+                          <div className="inline-flex items-center space-x-2 text-xs font-black text-amber-700 bg-amber-100 px-4 py-1.5 rounded-full uppercase tracking-widest">
+                            <Clock size={14} />
+                            <span>Retorno Agendado: {new Date(v.followUpDate).toLocaleDateString('pt-BR')}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              }
+            </div>
+          )}
+
+          {view === 'insights' && (
+             <div className="max-w-4xl mx-auto space-y-8 pb-20">
+               {loadingAi ? (
+                 <div className="flex flex-col items-center justify-center py-24 space-y-6">
+                    <div className="w-16 h-16 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin shadow-xl"></div>
+                    <p className="text-xl font-bold text-indigo-900 serif animate-pulse">A IA está analisando seus dados ministeriais privados...</p>
+                 </div>
+               ) : aiInsights ? (
+                 <div className="bg-white rounded-3xl shadow-2xl border border-indigo-100 overflow-hidden animate-in zoom-in duration-500">
+                    <div className="bg-indigo-600 p-10 text-white relative overflow-hidden">
+                      <Sparkles className="absolute -top-10 -right-10 text-white/10" size={200} />
+                      <h3 className="text-3xl font-extrabold serif mb-2">Resumo da Sabedoria Pastoral</h3>
+                      <p className="text-indigo-100 opacity-90 font-medium italic">Análise exclusiva para {currentUser.name}.</p>
+                    </div>
+                    <div className="p-10 md:p-16 prose prose-indigo max-w-none">
+                       <div className="text-slate-700 leading-loose space-y-6 text-lg" dangerouslySetInnerHTML={{ __html: aiInsights.replace(/\n/g, '<br/>') }} />
+                    </div>
+                    <div className="p-10 border-t border-slate-100 bg-slate-50 flex justify-center">
+                       <button onClick={generateInsights} className="px-10 py-4 bg-indigo-600 text-white font-bold rounded-2xl shadow-xl hover:bg-indigo-700 transition-all active:scale-95">
+                         Atualizar Análise
+                       </button>
+                    </div>
+                 </div>
+               ) : (
+                 <div className="text-center py-24 bg-white rounded-3xl border-2 border-dashed border-slate-200 px-6">
+                    <Sparkles className="mx-auto text-indigo-300 mb-6" size={80} />
+                    <h3 className="text-3xl font-black text-slate-900 serif mb-4">Seu Mentor Pastoral Digital</h3>
+                    <p className="text-slate-500 text-lg max-w-xl mx-auto mb-10 leading-relaxed">
+                      Utilizando seus próprios registros de sermões e visitas, nossa IA gera sugestões para equilibrar sua carga ministerial e diversificar os temas bíblicos pregados.
+                    </p>
+                    <button onClick={generateInsights} className="px-12 py-5 bg-indigo-600 text-white font-black text-xl rounded-2xl shadow-2xl shadow-indigo-200 hover:bg-indigo-700 hover:-translate-y-1 transition-all">
+                      Iniciar Mentoria IA Privada
+                    </button>
+                 </div>
+               )}
+             </div>
+          )}
+        </div>
+      </main>
+
+      {/* Forms Modal */}
+      {isModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-2xl overflow-hidden animate-in zoom-in duration-300 max-h-[90vh] flex flex-col">
+             <div className="bg-indigo-600 p-6 text-white flex justify-between items-center">
+                <h3 className="text-2xl font-bold serif flex items-center space-x-3">
+                  {modalType === 'church' && <><ChurchIcon /> <span>Nova Igreja</span></>}
+                  {modalType === 'sermon' && <><BookOpen /> <span>Novo Sermão</span></>}
+                  {modalType === 'visit' && <><Users /> <span>Novo Cuidado Pastoral</span></>}
+                  {modalType === 'itinerary' && <><CalendarDays /> <span>Novo Itinerário</span></>}
+                </h3>
+                <button onClick={() => setIsModalOpen(false)} className="bg-white/10 hover:bg-white/20 p-2 rounded-xl transition-colors"><X /></button>
+             </div>
+             <form className="p-8 space-y-5 overflow-y-auto" onSubmit={
+               modalType === 'church' ? handleAddChurch : 
+               modalType === 'sermon' ? handleAddSermon : 
+               modalType === 'visit' ? handleAddVisit : handleAddItinerary
+             }>
+               {modalType === 'church' && (
+                 <>
+                   <FormField label="Nome da Igreja Local" name="name" required placeholder="Ex: Central, Betel, Filadélfia..." />
+                   <FormField label="Localização / Bairro" name="location" placeholder="Rua, Bairro, Ponto de Ref..." />
+                   <FormArea label="Observações Pastorais (Privado)" name="notes" placeholder="Detalhes específicos para seu uso pessoal..." />
+                 </>
+               )}
+
+               {modalType === 'sermon' && (
+                 <>
+                   <FormSelect label="Selecione a Igreja" name="churchId" required>
+                      <option value="">Escolha...</option>
+                      {userChurches.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                   </FormSelect>
+                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                     <FormField label="Título da Mensagem" name="title" required />
+                     <FormField label="Tema Central" name="theme" placeholder="Ex: Vida Cristã, Esperança, Profecia..." />
+                   </div>
+                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                     <FormField label="Referência Bíblica" name="scripture" placeholder="Ex: Romanos 8:1" />
+                     <FormField label="Data" name="date" type="date" required defaultValue={new Date().toISOString().split('T')[0]} />
+                   </div>
+                   <FormField label="Tipo de Culto" name="serviceType" placeholder="Ex: Celebração, Santa Ceia, Vigília..." />
+                   <FormArea label="Notas sobre o Sermão" name="pastoralNotes" />
+                 </>
+               )}
+
+               {modalType === 'visit' && (
+                 <>
+                   <FormSelect label="Igreja Visitada" name="churchId" required>
+                      <option value="">Escolha...</option>
+                      {userChurches.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                   </FormSelect>
+                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <FormField label="Data" name="date" type="date" required defaultValue={new Date().toISOString().split('T')[0]} />
+                      <FormField label="Tipo de Visita" name="type" placeholder="Ex: Familiar, Hospitalar, Aconselhamento..." />
+                   </div>
+                   <FormArea label="Relato da Visita" name="notes" required />
+                   <FormField label="Previsão de Retorno" name="followUpDate" type="date" />
+                 </>
+               )}
+
+               {modalType === 'itinerary' && (
+                 <>
+                   <FormSelect label="Local / Igreja" name="churchId" required>
+                      <option value="">Escolha...</option>
+                      {userChurches.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                   </FormSelect>
+                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <FormField label="Data" name="date" type="date" required defaultValue={new Date().toISOString().split('T')[0]} />
+                      <FormField label="Horário" name="time" type="time" required />
+                   </div>
+                   <FormField label="Atividade" name="activityType" required placeholder="Ex: Reunião de Liderança, Culto Especial..." />
+                   <FormSelect label="Vincular Sermão (Opcional)" name="sermonId">
+                      <option value="">Nenhum</option>
+                      {userSermons.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
+                   </FormSelect>
+                   <FormArea label="Anotações Extras" name="notes" />
+                 </>
+               )}
+
+               <div className="pt-6 flex space-x-4">
+                  <button type="button" onClick={() => setIsModalOpen(false)} className="flex-1 px-6 py-4 border-2 border-slate-100 text-slate-600 font-bold rounded-2xl hover:bg-slate-50 transition-colors">Voltar</button>
+                  <button type="submit" className="flex-1 px-6 py-4 bg-indigo-600 text-white font-black rounded-2xl shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all">Registrar no Meu Painel</button>
+               </div>
+             </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// UI Atoms
+const ActionButton = ({ icon: Icon, label, onClick, primary }: any) => (
+  <button 
+    onClick={onClick}
+    className={`
+      flex items-center space-x-2 px-5 py-2.5 rounded-xl font-bold transition-all whitespace-nowrap
+      ${primary 
+        ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700' 
+        : 'bg-white text-indigo-600 border border-indigo-100 hover:bg-indigo-50 shadow-sm'}
+    `}
+  >
+    <Icon size={18} />
+    <span>{label}</span>
+  </button>
+);
+
+const StatCard = ({ label, value, icon: Icon, color }: any) => (
+  <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex items-center space-x-4">
+    <div className={`p-4 rounded-2xl ${color}`}>
+      <Icon size={28} />
+    </div>
+    <div>
+      <p className="text-slate-400 text-xs font-black uppercase tracking-widest">{label}</p>
+      <p className="text-3xl font-black text-slate-900 leading-tight">{value}</p>
+    </div>
+  </div>
+);
+
+const SectionTitle = ({ title, actionLabel, onAction }: any) => (
+  <div className="flex items-center justify-between mb-4">
+    <h3 className="text-xl font-bold text-slate-800 serif">{title}</h3>
+    {actionLabel && (
+      <button onClick={onAction} className="text-indigo-600 text-sm font-bold hover:underline">{actionLabel}</button>
+    )}
+  </div>
+);
+
+const EmptyState = ({ icon: Icon, message }: any) => (
+  <div className="col-span-full py-20 bg-white rounded-3xl border-2 border-dashed border-slate-200 flex flex-col items-center justify-center text-slate-400 px-6 text-center">
+    <Icon size={64} className="mb-4 opacity-20" />
+    <p className="font-bold text-lg">{message}</p>
+  </div>
+);
+
+const FormField = ({ label, ...props }: any) => (
+  <div className="space-y-1.5">
+    <label className="text-sm font-bold text-slate-700 ml-1">{label}</label>
+    <input 
+      className="w-full px-5 py-3.5 rounded-2xl border-2 border-slate-50 bg-slate-50 outline-none focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50 transition-all font-medium text-slate-800"
+      {...props} 
+    />
+  </div>
+);
+
+const FormArea = ({ label, ...props }: any) => (
+  <div className="space-y-1.5">
+    <label className="text-sm font-bold text-slate-700 ml-1">{label}</label>
+    <textarea 
+      rows={4}
+      className="w-full px-5 py-3.5 rounded-2xl border-2 border-slate-50 bg-slate-50 outline-none focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50 transition-all font-medium text-slate-800"
+      {...props} 
+    />
+  </div>
+);
+
+const FormSelect = ({ label, children, ...props }: any) => (
+  <div className="space-y-1.5">
+    <label className="text-sm font-bold text-slate-700 ml-1">{label}</label>
+    <select 
+      className="w-full px-5 py-3.5 rounded-2xl border-2 border-slate-50 bg-slate-50 outline-none focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-50 transition-all font-medium text-slate-800"
+      {...props}
+    >
+      {children}
+    </select>
+  </div>
+);
+
+export default App;
+
+
+import { Church, Sermon, Visit, ItineraryItem, User } from './types';
+
+const STORAGE_KEY = 'painel_pastoral_multiuser_data';
+
+interface AppData {
+  users: User[];
+  churches: Church[];
+  sermons: Sermon[];
+  visits: Visit[];
+  itinerary: ItineraryItem[];
+}
+
+const defaultData: AppData = {
+  users: [],
+  churches: [],
+  sermons: [],
+  visits: [],
+  itinerary: [],
+};
+
+export const db = {
+  load: (): AppData => {
+    const data = localStorage.getItem(STORAGE_KEY);
+    if (!data) return defaultData;
+    try {
+      return JSON.parse(data);
+    } catch (e) {
+      return defaultData;
+    }
+  },
+  save: (data: AppData) => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  },
+  
+  // User Management
+  register: (user: User): boolean => {
+    const data = db.load();
+    if (data.users.find(u => u.email === user.email)) return false;
+    data.users.push(user);
+    db.save(data);
+    return true;
+  },
+  login: (email: string, password?: string): User | null => {
+    const data = db.load();
+    const user = data.users.find(u => u.email === email && u.password === password);
+    return user || null;
+  }
+};
+
+
+import { GoogleGenAI } from "@google/genai";
+import { Church, Sermon, Visit, ItineraryItem } from './types';
+
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+
+export const getPastoralInsights = async (
+  churches: Church[],
+  sermons: Sermon[],
+  visits: Visit[],
+  itinerary: ItineraryItem[]
+) => {
+  const model = "gemini-3-flash-preview";
+  
+  const context = `
+    Você é um experiente consultor de gestão pastoral e mentor espiritual. Analise o "Painel Pastoral" do usuário:
+    
+    IGREJAS: ${JSON.stringify(churches.map(c => ({ name: c.name, id: c.id })))}
+    HISTÓRICO DE SERMÕES: ${JSON.stringify(sermons.slice(-15).map(s => ({ title: s.title, theme: s.theme, churchId: s.churchId, date: s.date })))}
+    HISTÓRICO DE VISITAS: ${JSON.stringify(visits.slice(-15).map(v => ({ date: v.date, churchId: v.churchId, type: v.type })))}
+    ITINERÁRIO FUTURO: ${JSON.stringify(itinerary.filter(i => i.date >= new Date().toISOString().split('T')[0]).map(i => ({ date: i.date, activity: i.activityType, churchId: i.churchId })))}
+    
+    Objetivo: Fornecer uma visão estratégica do ministério.
+    
+    Instruções:
+    1. Tom Pastoral: Use linguagem respeitosa, encorajadora e bíblica.
+    2. Equilíbrio de Visitas: Identifique igrejas negligenciadas (com base nas visitas registradas).
+    3. Diversidade Temática: Analise se o pastor está repetindo muito os mesmos temas e sugira 3 novos temas bíblicos relevantes com base no que foi pregado.
+    4. Alerta de Sobrecarga: Se o itinerário futuro estiver muito denso (muitas atividades em poucos dias), sugira momentos de descanso e oração.
+    5. Retorne em Markdown bem formatado com títulos.
+  `;
+
+  try {
+    const response = await ai.models.generateContent({
+      model,
+      contents: context,
+    });
+    return response.text;
+  } catch (error) {
+    console.error("Erro na IA:", error);
+    return "O mentor pastoral não pôde responder agora. Tente em breve para uma nova consulta de sabedoria.";
+  }
+};
+
+
+<!DOCTYPE html>
+<html lang="pt-br">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Diário Pastoral</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <style>
+      body {
+        font-family: 'Inter', sans-serif;
+      }
+      h1, h2, h3, .serif {
+        font-family: 'Playfair Display', serif;
+      }
+    </style>
+  <script type="importmap">
+{
+  "imports": {
+    "react/": "https://esm.sh/react@^19.2.3/",
+    "react": "https://esm.sh/react@^19.2.3",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.3/",
+    "@google/genai": "https://esm.sh/@google/genai@^1.34.0",
+    "lucide-react": "https://esm.sh/lucide-react@^0.562.0"
+  }
+}
+</script>
+<link rel="stylesheet" href="/index.css">
+</head>
+  <body class="bg-slate-50 text-slate-900">
+    <div id="root"></div>
+  <script type="module" src="/index.tsx"></script>
+</body>
+</html>
+
+
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import App from './App';
+
+const rootElement = document.getElementById('root');
+if (!rootElement) {
+  throw new Error("Could not find root element to mount to");
+}
+
+const root = ReactDOM.createRoot(rootElement);
+root.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+
+{
+  "name": "Painel Pastoral",
+  "description": "Um painel completo e inteligente para gestão ministerial, itinerários e cuidado pastoral privado.",
+  "requestFramePermissions": []
+}
+{
+  "name": "painel-pastoral",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "@google/genai": "^1.34.0",
+    "lucide-react": "^0.562.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.0"
+  }
+}
+
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+</div>
+
+# Run and deploy your AI Studio app
+
+This contains everything you need to run your app locally.
+
+View your app in AI Studio: https://ai.studio/apps/drive/1yN-z_EUdFEu6J51rQLKFPS_YuC_uJlyY
+
+## Run Locally
+
+**Prerequisites:**  Node.js
+
+
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`
+
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "experimentalDecorators": true,
+    "useDefineForClassFields": false,
+    "module": "ESNext",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "skipLibCheck": true,
+    "types": [
+      "node"
+    ],
+    "moduleResolution": "bundler",
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "allowJs": true,
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  }
+}
+
+export interface User {
+  id: string;
+  email: string;
+  password?: string; // In a real app, this would be hashed and handled server-side
+  name: string;
+}
+
+export interface Church {
+  id: string;
+  userId: string;
+  name: string;
+  location: string;
+  notes: string;
+  createdAt: number;
+}
+
+export interface Sermon {
+  id: string;
+  userId: string;
+  churchId: string;
+  title: string;
+  scripture: string;
+  theme: string;
+  date: string;
+  serviceType: string;
+  pastoralNotes: string;
+}
+
+export interface Visit {
+  id: string;
+  userId: string;
+  churchId: string;
+  date: string;
+  type: string;
+  notes: string;
+  followUpDate?: string;
+}
+
+export interface ItineraryItem {
+  id: string;
+  userId: string;
+  date: string;
+  time: string;
+  churchId: string;
+  activityType: string;
+  sermonId?: string;
+  notes: string;
+}
+
+export type ViewState = 'dashboard' | 'churches' | 'sermons' | 'visits' | 'itinerary' | 'insights';
+
+export interface DashboardStats {
+  totalChurches: number;
+  totalSermons: number;
+  totalVisits: number;
+  lastVisitDate?: string;
+}
+
+import path from 'path';
+import { defineConfig, loadEnv } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig(({ mode }) => {
+    const env = loadEnv(mode, '.', '');
+    return {
+      server: {
+        port: 3000,
+        host: '0.0.0.0',
+      },
+      plugins: [react()],
+      define: {
+        'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+        'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
+      },
+      resolve: {
+        alias: {
+          '@': path.resolve(__dirname, '.'),
+        }
+      }
+    };
+});
